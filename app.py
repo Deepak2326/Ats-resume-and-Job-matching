@@ -17,7 +17,6 @@ Run with:  streamlit run app.py
 from __future__ import annotations
 
 import hashlib
-import html
 from datetime import datetime
 
 import streamlit as st
@@ -32,22 +31,24 @@ from auth import (
 )
 from matcher import MatchResult, match_resume_to_job
 from parser import ParsedResume, ResumeParserError, parse_resume
-from recommender import PLATFORM_COLORS, recommend_courses
+from recommender import recommend_courses
 from scraper import (
     JOB_TYPE_OPTIONS,
     SUPPORTED_SITES,
     JobSearchResult,
     scrape_job_listings,
 )
+from ui import components as ui
 
 # ---------------------------------------------------------------------------
 # Page config
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="ATS Resume Analyzer",
+    page_title="JobMatch · ATS Resume Analyzer",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
+
 
 @st.cache_resource(show_spinner="Warming up the ATS scoring engine…")
 def load_scorer() -> ATSScorer:
@@ -97,32 +98,45 @@ def _restore_saved_resume(email: str) -> None:
 def login_screen() -> None:
     """Single clean auth view — Sign In by default, Sign Up one click away.
     A successful sign-up drops the user straight back on the Sign In form."""
-    st.title("ATS Resume Analyzer & Job Recommendation Platform")
+    with st.container(key="landing"):
+        ui.landing_art()
+        ui.brand()
+        left, right = st.columns([1.2, 1])
+        with left:
+            ui.introduction()
+        with right:
+            account = st.container(key="account")
+        st.html('<div class="jm-footer">ATS Resume Analyzer &amp; Job Recommendation Platform</div>')
 
-    _left, center, _right = st.columns([1, 1.4, 1])  # narrow centered card
-    with center:
+    with account:
+        heading = st.container()
         if st.session_state.pop("just_signed_up", False):
             # Reset the switcher so the new user lands on the Sign In form.
             st.session_state.pop("auth_mode", None)
-            st.success("Account created — sign in with your new credentials.")
+            st.success("Account created — sign in with your new credentials.",
+                       icon=":material/check_circle:")
 
         mode = st.radio(
             "Account access",
             ["Sign In", "Sign Up"],
-            horizontal=True,
+            horizontal=True, width="stretch",
             label_visibility="collapsed",
             key="auth_mode",
         )
 
+        with heading:
+            ui.auth_heading(mode == "Sign Up")
+
         if mode == "Sign In":
             with st.form("signin_form", clear_on_submit=False):
                 email = st.text_input("Email", key="signin_email",
-                                      placeholder="you@example.com")
-                password = st.text_input("Password", type="password",
+                                      icon=":material/mail:", placeholder="you@example.com")
+                password = st.text_input("Password", type="password", icon=":material/lock:",
                                          key="signin_password",
                                          placeholder="Your password")
                 submitted = st.form_submit_button(
-                    "Sign In", type="primary", use_container_width=True)
+                    "Sign In", type="primary", icon=":material/arrow_forward:",
+                    icon_position="right", width="stretch")
             if submitted:
                 try:
                     # Index-unpack tolerates any legacy tuple shape.
@@ -137,24 +151,24 @@ def login_screen() -> None:
                     _restore_saved_resume(st.session_state.username)
                     st.rerun()
                 else:
-                    st.error(message)
+                    st.error(message, icon=":material/error:")
         else:
             with st.form("signup_form", clear_on_submit=False):
                 new_email = st.text_input("Email", key="signup_email",
-                                          placeholder="you@example.com")
-                pw1 = st.text_input("Password", type="password",
+                                          icon=":material/mail:", placeholder="you@example.com")
+                pw1 = st.text_input("Password", type="password", icon=":material/lock:",
                                     key="signup_pw1",
                                     placeholder="Minimum 8 characters",
                                     help="Minimum 8 characters.")
-                pw2 = st.text_input("Confirm password", type="password",
+                pw2 = st.text_input("Confirm password", type="password", icon=":material/lock:",
                                     key="signup_pw2",
                                     placeholder="Repeat your password")
                 submitted = st.form_submit_button(
-                    "Create Account", type="primary",
-                    use_container_width=True)
+                    "Create Account", type="primary", icon=":material/arrow_forward:",
+                    icon_position="right", width="stretch")
             if submitted:
                 if pw1 != pw2:
-                    st.error("Passwords do not match.")
+                    st.error("Passwords do not match.", icon=":material/error:")
                 else:
                     try:
                         # Index-unpack tolerates any legacy tuple shape.
@@ -164,17 +178,21 @@ def login_screen() -> None:
                         ok, message = (False, "We couldn't create the account "
                                               "just now — please try again.")
                     if not ok:
-                        st.error(message)
+                        st.error(message, icon=":material/error:")
                     else:
                         st.session_state.just_signed_up = True
                         st.rerun()
 
 
-def render_sidebar() -> None:
+def render_sidebar():
+    """Reserve the file status until this run has processed the uploader."""
     with st.sidebar:
-        st.header("Session")
-        st.success(f"Logged in as **{st.session_state.username}**")
-        if st.button("Log out", use_container_width=True):
+        ui.brand()
+        st.divider()
+        resume_controls = st.container()
+        st.divider()
+        ui.account(st.session_state.username)
+        if st.button("Log out", icon=":material/logout:", width="stretch"):
             st.session_state.authenticated = False
             st.session_state.username = None
             st.session_state.resume = None
@@ -187,9 +205,11 @@ def render_sidebar() -> None:
             st.session_state.match_context = None
             st.session_state.missing_skills = []
             st.rerun()
-        st.divider()
+    with resume_controls:
+        st.markdown("#### Your resume")
+        file_status = st.container()
         if st.session_state.resume is not None:
-            if st.button("Remove Saved Resume", use_container_width=True):
+            if st.button("Remove Saved Resume", icon=":material/delete:", width="stretch"):
                 # Detach the resume from the account AND this session.
                 delete_resume(st.session_state.username)
                 st.session_state.resume = None
@@ -199,7 +219,8 @@ def render_sidebar() -> None:
                 st.session_state.match_context = None
                 st.session_state.missing_skills = []
                 st.rerun()
-        if st.button("Reset / Analyze Another Resume", use_container_width=True):
+        if st.button("Reset / Analyze Another Resume", icon=":material/restart_alt:",
+                     width="stretch"):
             # Keep the login; clear every analysis artifact so the user can
             # restart the pipeline with a fresh resume.
             st.session_state.resume = None
@@ -212,12 +233,15 @@ def render_sidebar() -> None:
             st.session_state.match_context = None
             st.session_state.missing_skills = []
             st.rerun()
+    return file_status
+
 
 # ---------------------------------------------------------------------------
 # Upload + ATS score dashboard
 # ---------------------------------------------------------------------------
 def render_upload_and_score() -> None:
-    st.header("Resume upload & ATS score")
+    ui.page_header("Resume & ATS Score",
+                   "Check how well an applicant tracking system can read your resume.")
 
     uploaded = st.file_uploader(
         "Upload your resume (PDF or DOCX)",
@@ -231,7 +255,7 @@ def render_upload_and_score() -> None:
             with st.spinner("Extracting text from resume…"):
                 resume = parse_resume(uploaded)
         except ResumeParserError as exc:
-            st.error(f"Could not parse the file: {exc}")
+            st.error(f"Could not parse the file: {exc}", icon=":material/error:")
             return
         if resume.is_empty:
             st.warning(
@@ -263,122 +287,35 @@ def render_upload_and_score() -> None:
             st.caption(f"{warning}")
         _render_report(resume, report)
     else:
-        st.info("Upload a resume to see your ATS score, detected skills and improvement tips.")
-
-
-def _skill_chips(skills: list[dict]) -> None:
-    if not skills:
-        st.markdown("_No recognised skills detected._")
-        return
-    chips = " ".join(
-        "<span style='display:inline-block;background:#1f6feb22;border:1px solid #1f6feb55;"
-        "color:#58a6ff;padding:4px 12px;margin:3px;border-radius:16px;font-size:0.85rem'>"
-        f"{s['skill']} · {s['mentions']}</span>"
-        for s in skills
-    )
-    st.markdown(chips, unsafe_allow_html=True)
-
-
-def _label_chips(
-    labels: list[str],
-    *,
-    bg: str,
-    border: str,
-    fg: str,
-    empty: str = "_None._",
-) -> None:
-    """Render plain-string labels as colored pills (gap analysis)."""
-    if not labels:
-        st.markdown(empty)
-        return
-    chips = " ".join(
-        f"<span style='display:inline-block;background:{bg};border:1px solid {border};"
-        f"color:{fg};padding:4px 12px;margin:3px;border-radius:16px;font-size:0.85rem'>"
-        f"{label}</span>"
-        for label in labels
-    )
-    st.markdown(chips, unsafe_allow_html=True)
-
-
-def _inject_css() -> None:
-    """App-wide styling for the action buttons + smooth anchor scrolling."""
-    st.markdown(
-        """
-        <style>
-        html { scroll-behavior: smooth; }
-        a.rml-btn {
-            display: block; width: 100%; box-sizing: border-box;
-            padding: 0.55rem 1rem; border-radius: 0.5rem;
-            font-weight: 600; text-align: center;
-            text-decoration: none !important;
-            border: 1px solid rgba(255, 255, 255, 0.18);
-        }
-        a.rml-btn:hover { filter: brightness(1.15); text-decoration: none !important; }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def _link_button_html(label: str, url: str, *, bg: str, fg: str = "#ffffff",
-                      new_tab: bool = True) -> str:
-    """Button-styled anchor. ``new_tab=True`` opens a fresh browser tab
-    (``target=_blank``); ``False`` stays in-page so ``#anchor`` links scroll
-    (e.g. "Enroll & Upskill" -> the course section)."""
-    target = ' target="_blank" rel="noopener noreferrer"' if new_tab else ""
-    return (
-        f'<a class="rml-btn" href="{html.escape(url, quote=True)}"{target} '
-        f'style="background:{bg};color:{fg};">{html.escape(label)}</a>'
-    )
+        st.info("Upload a resume to see your ATS score, detected skills and improvement tips.",
+                icon=":material/description:")
 
 
 def _render_report(resume: ParsedResume, report: ATSReport) -> None:
-    st.subheader(f"Results for `{resume.filename}`")
-
-    score_col, grade_col, words_col, pages_col = st.columns(4)
-    score_col.metric("ATS Score", f"{report.overall_score}/100")
-    grade_col.metric("Grade", report.grade)
-    words_col.metric("Words", resume.word_count)
-    pages_col.metric("Pages", resume.page_count or "—")
-    st.progress(report.overall_score / 100)
-    st.caption(
-        f"Composite = 60% ML head ({report.ml_score:.1f}, `{report.model_backend}`) "
-        f"+ 40% heuristic rubric ({report.heuristic_score:.1f})."
-    )
-
-    st.divider()
+    ui.resume_overview(resume, report)
     left, right = st.columns(2)
-    with left:
+    with left, st.container(key="health"):
         st.markdown("#### Resume health checks")
-        for label, ok in report.checks.items():
-            dot = "#2ea043" if ok else "#cf222e"
-            st.markdown(
-                f"<span style='color:{dot};font-weight:700'>&#9679;</span>"
-                f"&nbsp;&nbsp;{label}",
-                unsafe_allow_html=True,
-            )
+        ui.checks(report.checks)
     with right:
-        st.markdown("#### Impact signals")
-        f = report.features
-        r1c1, r1c2 = st.columns(2)
-        r1c1.metric("Action verbs", f["action_verb_count"])
-        r1c2.metric("Quantified metrics (%, $, scale)", f["metric_count"])
-        r2c1, r2c2 = st.columns(2)
-        r2c1.metric("Bullet points", f["bullet_count"])
-        r2c2.metric("Sections detected", f["sections_present"])
+        with st.container(key="impact"):
+            st.markdown("#### Impact signals")
+            ui.impact_metrics(report.features)
+        with st.container(key="sections"):
+            st.markdown("#### Standard sections")
+            st.caption("Found")
+            ui.badges(sorted(report.sections_found), "green")
+            st.caption("Missing")
+            ui.badges(sorted(report.sections_missing), "amber")
 
-    st.markdown("#### Standard sections")
-    found = ", ".join(sorted(report.sections_found)) or "none"
-    missing = ", ".join(sorted(report.sections_missing)) or "none"
-    st.markdown(f"**Found:** {found}")
-    st.markdown(f"**Missing:** {missing}")
-
-    st.markdown("#### Top extracted skills")
-    _skill_chips(report.skills)
-
-    st.markdown("#### Improvement suggestions")
-    for tip in report.feedback:
-        st.markdown(f"- {tip}")
+    with st.container(key="skills"):
+        st.markdown("#### Top extracted skills")
+        st.caption("The number beside each skill shows how often it appears in your resume.")
+        ui.badges([f"{item['skill']} · {item['mentions']}" for item in report.skills],
+                  empty="No recognised skills detected.")
+    with st.container(key="ats_feedback"):
+        st.markdown("#### Improvement suggestions")
+        ui.feedback(report.feedback)
 
     with st.expander("View extracted raw text"):
         preview = resume.text[:5000]
@@ -390,7 +327,8 @@ def _render_report(resume: ParsedResume, report: ATSReport) -> None:
 # ---------------------------------------------------------------------------
 def render_job_search() -> None:
     """Search form + interactive results + single-job selection for matching."""
-    st.header("Live Job Search")
+    ui.page_header("Job Search",
+                   "Find live listings and select a role to compare with your resume.")
 
     # Prefill the search term from the resume analysis (manual override OK).
     report: ATSReport | None = st.session_state.ats_report
@@ -406,26 +344,28 @@ def render_job_search() -> None:
     with st.form("job_search_form", clear_on_submit=False):
         col_term, col_loc = st.columns(2)
         search_term = col_term.text_input(
-            "Search term",
+            "Search term", icon=":material/search:",
             value=suggested[0],
             help="Prefilled from your resume analysis — edit freely.",
         )
-        location = col_loc.text_input("Location", value="United States")
+        location = col_loc.text_input("Location", value="United States", icon=":material/location_on:")
 
-        col_sites, col_type, col_n = st.columns(3)
+        col_sites, col_type = st.columns(2)
         sites = col_sites.multiselect(
             "Job boards", SUPPORTED_SITES, default=["indeed", "linkedin"]
         )
         job_type_label = col_type.selectbox(
             "Experience level / job type", list(JOB_TYPE_OPTIONS.keys())
         )
+        col_n, col_hours = st.columns(2)
         results_wanted = col_n.slider("Number of results", 5, 50, 15, step=5)
 
-        hours_old = st.number_input(
+        hours_old = col_hours.number_input(
             "Posted within last N hours (0 = any time)", 0, 720, 0, step=24
         )
 
-        submitted = st.form_submit_button("Search Jobs", use_container_width=True)
+        submitted = st.form_submit_button(
+            "Search Jobs", icon=":material/search:", type="primary", width="stretch")
 
     if submitted:
         if not search_term.strip():
@@ -452,7 +392,7 @@ def render_job_search() -> None:
     if result is None:
         st.info(
             "Run a search to aggregate live listings from Indeed, LinkedIn, "
-            "Glassdoor and ZipRecruiter."
+            "Glassdoor and ZipRecruiter.", icon=":material/travel_explore:"
         )
         return
     _render_job_results(result)
@@ -461,18 +401,18 @@ def render_job_search() -> None:
 def _render_job_results(result: JobSearchResult) -> None:
     """Interactive results table + selection card feeding the JD matcher."""
     if result.source == "live":
-        st.success(result.message)
+        st.success(result.message, icon=":material/check_circle:")
     elif result.source == "empty":
-        st.info(result.message)
+        st.info(result.message, icon=":material/search_off:")
     else:  # "unavailable"
-        st.warning(result.message)
+        st.warning(result.message, icon=":material/cloud_off:")
 
     df = result.jobs
     if df.empty:
         # "empty"/"unavailable" searches carry no rows — the banner above
         # already explained what happened.
         return
-    st.markdown(f"#### {len(df)} listings for `{result.search_term}` — {result.location}")
+    ui.listings_heading(len(df), result.search_term, result.location)
 
     display_cols = [
         c for c in ("job_title", "company", "location", "job_type", "site",
@@ -481,15 +421,15 @@ def _render_job_results(result: JobSearchResult) -> None:
     ]
     st.dataframe(
         df[display_cols],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
-            "job_title": st.column_config.TextColumn("Job Title", width="large"),
+            "job_title": st.column_config.TextColumn("Job Title", width=220),
             "company": st.column_config.TextColumn("Company"),
             "location": st.column_config.TextColumn("Location"),
             "job_type": st.column_config.TextColumn("Type"),
             "site": st.column_config.TextColumn("Board"),
-            "date_posted": st.column_config.TextColumn("Posted"),
+            "date_posted": st.column_config.Column("Posted"),
             "job_url": st.column_config.LinkColumn("Apply", display_text="Open"),
         },
     )
@@ -522,12 +462,11 @@ def _render_job_results(result: JobSearchResult) -> None:
         "site": row.get("site", ""),
     }
 
-    with st.container(border=True):
-        st.markdown(f"### {row.job_title}")
-        st.markdown(f"**{row.company}** · {row.location} · `{row.job_type}`")
-        col_apply, col_meta = st.columns([1, 3])
+    with st.container(key="listing"):
+        ui.job_heading(st.session_state.selected_job, row.get("date_posted"))
+        col_apply, col_meta = st.columns([1, 2], vertical_alignment="center")
         col_apply.link_button("Apply to this job", row.job_url,
-                              use_container_width=True)
+                              icon=":material/open_in_new:", width="stretch")
         if description.strip():
             col_meta.caption(
                 f"Description: {len(description):,} characters — ready for "
@@ -539,7 +478,7 @@ def _render_job_results(result: JobSearchResult) -> None:
                 "JD Match tab will let you paste the JD manually."
             )
         with st.expander("Full job description", expanded=False):
-            description = row.description or "_No description returned by this board._"
+            description = description or "_No description returned by this board._"
             st.markdown(description[:6000] + ("…" if len(description) > 6000 else ""))
 
 
@@ -548,17 +487,23 @@ def _render_job_results(result: JobSearchResult) -> None:
 # ---------------------------------------------------------------------------
 def main() -> None:
     init_session_state()
+    ui.load_custom_styles()
     if not st.session_state.authenticated:
         login_screen()
         return
 
-    render_sidebar()
-    _inject_css()
+    file_status = render_sidebar()
     tab_resume, tab_jobs, tab_match, tab_courses = st.tabs(
-        ["Resume & ATS Score", "Job Search", "JD Match", "Courses"]
+        [":material/description: Resume & ATS Score", ":material/search: Job Search",
+         ":material/target: JD Match", ":material/school: Courses"]
     )
     with tab_resume:
         render_upload_and_score()
+    with file_status:
+        if st.session_state.resume is not None:
+            ui.file_name(st.session_state.resume.filename)
+        else:
+            st.caption("No resume loaded")
     with tab_jobs:
         render_job_search()
     with tab_match:
@@ -572,24 +517,25 @@ def main() -> None:
 # ---------------------------------------------------------------------------
 def render_jd_match() -> None:
     """Semantic resume-to-JD matching UI — unlocked by a job selection."""
-    st.header("Gap Analysis & Match Score")
+    ui.page_header("JD Match",
+                   "Compare your resume with the selected job description and identify skill gaps.")
 
     resume: ParsedResume | None = st.session_state.resume
     job: dict | None = st.session_state.selected_job
     if resume is None:
-        st.info("Upload a resume in the **Resume & ATS Score** tab first.")
+        st.info("Upload a resume in the **Resume & ATS Score** tab first.",
+                icon=":material/description:")
         return
     if job is None:
         st.info(
             "Pick a listing in the **Job Search** tab — its full description "
-            "loads into the matching engine."
+            "loads into the matching engine.", icon=":material/search:"
         )
         return
 
-    st.caption(
-        f"Matching **`{resume.filename}`** against "
-        f"**{job['job_title']} — {job['company']}** ({job['location']}, `{job['site']}`)."
-    )
+    with st.container(key="match_job"):
+        ui.job_heading(job)
+        ui.file_name(resume.filename)
 
     # --- Resolve the JD text ---------------------------------------------
     # Boards frequently return listings with no description (detail fetch
@@ -632,7 +578,7 @@ def render_jd_match() -> None:
                    else jd_text[:6000] + "\n\n… *(preview truncated)*")
         st.markdown(preview)
 
-    if st.button("Analyze Fit", type="primary", use_container_width=True):
+    if st.button("Analyze Fit", icon=":material/target:", type="primary", width="stretch"):
         with st.spinner(
             "Embedding resume & job description… "
             "(first transformer run downloads the ~90 MB model)"
@@ -654,7 +600,8 @@ def render_jd_match() -> None:
 
     result: MatchResult | None = st.session_state.match_result
     if result is None:
-        st.info("Click **Analyze Fit** to compute the JD-Match Score and skill gaps.")
+        st.info("Click **Analyze Fit** to compute the JD-Match Score and skill gaps.",
+                icon=":material/target:")
         return
 
     context = st.session_state.match_context or {}
@@ -666,174 +613,108 @@ def render_jd_match() -> None:
             "Resume, selected job or JD text changed since the last analysis — "
             "click **Analyze Fit** again for fresh results."
         )
-    _render_match_result(result, job)
+    _render_match_result(result)
     _render_action_area(job, result)
     _render_course_section(result.missing_skills, anchor="courses")
 
 
-def _render_match_result(result: MatchResult, job: dict) -> None:
-    """Verdict banner + score metrics + matched/missing skills + feedback."""
+def _render_match_result(result: MatchResult) -> None:
+    """Job-specific score, skill coverage and feedback."""
     score = result.jd_match_score
     if score >= 75:
-        band, color = "Excellent fit", "#2e7d32"
+        band, color = "Excellent fit", "green"
     elif score >= 60:
-        band, color = "Strong fit", "#43a047"
+        band, color = "Strong fit", "green"
     elif score >= 40:
-        band, color = "Moderate fit", "#ef6c00"
+        band, color = "Moderate fit", "amber"
     else:
-        band, color = "Low fit", "#c62828"
+        band, color = "Low fit", "red"
 
-    # High-contrast verdict banner — the fit rating is impossible to miss.
-    st.markdown(
-        f"<div style='text-align:center;margin:4px 0 12px'>"
-        f"<span style='display:inline-block;background:{color};color:#ffffff;"
-        f"padding:8px 28px;border-radius:999px;font-size:1.1rem;"
-        f"font-weight:700;letter-spacing:0.4px'>"
-        f"{band} &mdash; {score:.0f}% match</span></div>",
-        unsafe_allow_html=True,
-    )
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("JD-Match Score", f"{score:.1f}%")
-    c2.metric("Fit rating", band)
-    c3.metric("Semantic similarity", f"{result.semantic_similarity:.1f}%")
-    c4.metric(
-        "Skill coverage",
-        f"{result.skill_coverage:.0f}%",
-        f"{len(result.matched_skills)}/{len(result.jd_skills)} JD skills",
-    )
-    st.progress(score / 100)
-    st.caption(
-        f"Score = 75% semantic cosine (`{result.backend}`, raw cos "
-        f"{result.raw_cosine:.3f}) + 25% skill coverage, for "
-        f"**{job['job_title']} @ {job['company']}**."
-    )
-
-    st.divider()
-    left, right = st.columns(2)
-    with left:
+    left, right = st.columns([1, 1.2])
+    with left, st.container(key="match_score"):
+        with st.container(key="match_ring"):
+            ui.score_ring(score, "")
+            st.metric("JD-Match Score", f"{score:.1f}%")
+        ui.badges([band], color)
+        st.progress(score / 100)
+        st.metric("Semantic similarity", f"{result.semantic_similarity:.1f}%")
+        st.metric("Skill coverage", f"{result.skill_coverage:.0f}%",
+                  f"{len(result.matched_skills)}/{len(result.jd_skills)} JD skills",
+                  delta_arrow="off")
+        weights = ("75% semantic similarity + 25% skill coverage"
+                   if result.jd_skills else "Semantic similarity only")
+        st.caption(f"{weights} · `{result.backend}` · raw cosine {result.raw_cosine:.3f}")
+    with right, st.container(key="gaps"):
         st.markdown(f"#### Matched skills ({len(result.matched_skills)})")
-        _label_chips(
-            result.matched_skills,
-            bg="#23863633", border="#2ea04366", fg="#3fb950",
-            empty="_None of the JD's curated skills detected in your resume._",
-        )
-    with right:
-        st.markdown(f"#### Missing skills — add these ({len(result.missing_skills)})")
-        _label_chips(
-            result.missing_skills,
-            bg="#da363322", border="#f8514966", fg="#ff7b72",
-            empty="_None — full skill coverage!_",
-        )
+        ui.badges(result.matched_skills, "green",
+                  "None of the JD's curated skills detected in your resume.")
+        st.markdown(f"#### Missing skills ({len(result.missing_skills)})")
+        ui.badges(result.missing_skills, "amber", "No missing skills detected.")
         if result.missing_keywords:
-            st.markdown("**JD keywords to work into your bullets & summary:**")
-            _label_chips(
-                result.missing_keywords,
-                bg="#bb800922", border="#d2992266", fg="#e3b341",
-            )
-            st.caption(
-                "Mirroring these exact JD phrases — truthfully, inside "
-                "quantified bullets — raises both the semantic and keyword "
-                "component of your score."
-            )
+            st.markdown("**JD keywords to work into your bullets & summary**")
+            ui.badges(result.missing_keywords)
+            st.caption("Use these phrases where they describe your experience accurately. "
+                       "Include measurable outcomes when you can.")
 
-    st.markdown("#### Suggestions to improve your match score")
-    for tip in result.feedback:
-        st.markdown(f"- {tip}")
-    st.caption(
-        "Skill gaps saved — they drive the personalized course "
-        "recommendations in the Courses tab."
-    )
+    with st.container(key="match_feedback"):
+        st.markdown("#### Suggestions to improve your match score")
+        ui.feedback(result.feedback)
+        st.caption("The Courses tab uses your skill gaps to recommend what to study next.")
 
 
 # ---------------------------------------------------------------------------
-# Course recommendations, action links & final polish
+# Course recommendations & action links
 # ---------------------------------------------------------------------------
 def _score_glance() -> None:
     """Metric cards for the two headline scores (ATS + JD match)."""
     report: ATSReport | None = st.session_state.ats_report
     result: MatchResult | None = st.session_state.match_result
     col_ats, col_match = st.columns(2)
-    with col_ats, st.container(border=True):
+    with col_ats, st.container(key="baseline"):
         if report is not None:
             st.metric("Baseline ATS Score", f"{report.overall_score}/100",
-                      f"Grade {report.grade}")
+                      f"Grade {report.grade}", delta_arrow="off")
+            st.progress(report.overall_score / 100)
         else:
-            st.metric("Baseline ATS Score", "—",
-                      "upload a resume in the tab")
-    with col_match, st.container(border=True):
+            st.metric("Baseline ATS Score", "—")
+            st.caption("Upload a resume to see your score.")
+    with col_match, st.container(key="comparison"):
         if result is not None:
             st.metric("JD Match Score", f"{result.jd_match_score:.1f}%",
                       f"{len(result.matched_skills)}/{len(result.jd_skills)} "
-                      "JD skills covered")
+                      "JD skills covered", delta_arrow="off")
+            st.progress(result.jd_match_score / 100)
         else:
-            st.metric("JD Match Score", "—",
-                      "run Analyze Fit in the tab")
+            st.metric("JD Match Score", "—")
+            st.caption("Run Analyze Fit in JD Match.")
 
 
 def _render_action_area(job: dict, result: MatchResult) -> None:
-    """Dual CTA at the bottom of the job review card: apply or upskill."""
-    st.divider()
-    st.markdown("#### Ready? Take action")
     col_apply, col_upskill = st.columns(2)
     with col_apply:
-        st.markdown(
-            _link_button_html("Apply Now — open the job posting",
-                              job["job_url"], bg="#238636"),
-            unsafe_allow_html=True,
-        )
+        st.markdown(ui.action_link("Apply Now", job["job_url"]), unsafe_allow_html=True)
         st.caption("Opens the original listing in a new browser tab.")
     with col_upskill:
         if result.missing_skills:
-            st.markdown(
-                _link_button_html(
-                    f"Enroll & Upskill — bridge "
-                    f"{len(result.missing_skills)} skill gap(s)",
-                    "#courses", bg="#6f42c1", new_tab=False),
-                unsafe_allow_html=True,
-            )
-            st.caption("Scrolls to your personalized course plan below "
-                       "(also in the Courses tab).")
+            st.markdown(ui.action_link("Enroll & Upskill", "#courses"), unsafe_allow_html=True)
+            st.caption("Jump to your recommended courses below.")
         else:
             st.success("No skill gaps — you're ready to apply!")
 
 
 def _render_course_section(skills: list[str], *, anchor: str | None) -> None:
-    """"Bridge Your Skill Gap" cards — one bordered row per missing skill,
-    up to 3 platform recommendations each (curated picks first, then
-    platform search-link fallbacks). Rendered in both the JD Match tab
-    (``anchor="courses"``, the Enroll & Upskill scroll target) and the
-    Courses tab (``anchor=None``)."""
+    """Keep the same grouped recommendations in both tabs."""
     if not skills:
         return
-    header = "Bridge Your Skill Gap: Recommended Courses"
-    if anchor:
-        st.header(header, anchor=anchor)
-    else:
-        st.header(header)
-    st.caption(
-        "Curated picks from Coursera, Udemy and edX for every skill the JD "
-        "wants but your resume doesn't show — plus platform search links "
-        "for skills without a curated pick."
-    )
+    st.header("Bridge Your Skill Gap", anchor=anchor)
+    st.caption("Explore courses for each missing skill. Where a curated course is "
+               "unavailable, the link opens a search on the learning platform.")
     grouped: dict[str, list[dict]] = {}
     for rec in recommend_courses(skills, max_per_skill=3):
         grouped.setdefault(rec["skill"], []).append(rec)
     for skill, courses in grouped.items():
-        with st.container(border=True):
-            st.markdown(f"#### {skill}")
-            cols = st.columns(len(courses))
-            for col, course in zip(cols, courses):
-                with col:
-                    color = PLATFORM_COLORS.get(course["platform"], "#6e7681")
-                    _label_chips([course["platform"]],
-                                 bg=color, border=color, fg="#ffffff")
-                    st.markdown(f"**{course['course_title']}**")
-                    st.markdown(
-                        _link_button_html("Enroll Now", course["url"],
-                                          bg=color),
-                        unsafe_allow_html=True,
-                    )
+        st.markdown(f"#### {skill}")
+        ui.course_cards(courses)
 
 
 def _build_analysis_summary() -> str:
@@ -897,16 +778,16 @@ def _build_analysis_summary() -> str:
 
 def render_courses_tab() -> None:
     """Upskilling dashboard: score glance + course plan + summary."""
-    st.header("Upskilling Dashboard")
+    ui.page_header("Upskilling Dashboard",
+                   "Compare your scores and find courses for the skills missing from your resume.")
     if st.session_state.resume is None:
         st.info(
             "Upload a resume in the **Resume & ATS Score** tab, then match "
             "against a job in **JD Match** — your personalized course plan "
-            "builds from the identified skill gaps."
+            "builds from the identified skill gaps.", icon=":material/school:"
         )
         return
 
-    st.subheader("Your scores at a glance")
     _score_glance()
     st.divider()
 
@@ -914,7 +795,8 @@ def render_courses_tab() -> None:
     if result is None:
         st.info(
             "No JD match yet — pick a job in **Job Search** and click "
-            "**Analyze Fit** in **JD Match** to reveal your skill gaps."
+            "**Analyze Fit** in **JD Match** to reveal your skill gaps.",
+            icon=":material/target:"
         )
     elif not result.missing_skills:
         st.success(
@@ -926,7 +808,7 @@ def render_courses_tab() -> None:
 
     st.divider()
     st.download_button(
-        "Download Analysis Summary",
+        "Download Analysis Summary", icon=":material/download:",
         data=_build_analysis_summary(),
         file_name="ats_analysis_summary.txt",
         mime="text/plain",
